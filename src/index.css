@@ -1,0 +1,12 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body, #root { height: 100%; }
+html { background: #f5f7f2; }
+body { margin: 0; min-width: 320px; overflow: hidden; touch-action: none; -webkit-user-select: none; user-select: none; }
+button, input, select { font: inherit; }
+button { -webkit-tap-highlight-color: transparent; }
+svg { touch-action: none; }
+.safe-top { padding-top: env(safe-area-inset-top); }
+.safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
