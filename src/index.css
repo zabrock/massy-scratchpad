@@ -10,3 +10,20 @@ button { -webkit-tap-highlight-color: transparent; }
 svg { touch-action: none; }
 .safe-top { padding-top: env(safe-area-inset-top); }
 .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+
+.board-stage {
+	container-type: size;
+	overflow: hidden;
+}
+
+.board-frame {
+	flex: 0 0 auto;
+	width: min(78vh, calc(100vw - 24px));
+	height: auto;
+}
+
+@supports (width: 1cqh) {
+	.board-frame {
+		width: min(100cqh, 100cqw, calc(100vw - 24px));
+	}
+}

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { Camera, Download, Eraser, ImagePlus, Redo2, RotateCcw, Undo2, Upload, X } from 'lucide-react'
+import { Camera, Download, Eraser, ImagePlus, Pencil, Redo2, RotateCcw, Undo2, Upload, X } from 'lucide-react'
 
 type Pearl = 'empty' | 'white' | 'black'
 type EdgeState = 'none' | 'line' | 'cross'
 type Mode = 'setup' | 'solve'
+type SolveTool = 'draw' | 'erase'
 
 type Snapshot = { rows: number; cols: number; cells: Pearl[][]; h: EdgeState[][]; v: EdgeState[][] }
 
@@ -22,14 +23,24 @@ export default function App() {
   const [h, setH] = useState<EdgeState[][]>(() => blankEdges(10, 10)[0])
   const [v, setV] = useState<EdgeState[][]>(() => blankEdges(10, 10)[1])
   const [mode, setMode] = useState<Mode>('setup')
+  const [solveTool, setSolveTool] = useState<SolveTool>('draw')
+  const [zoom, setZoom] = useState(1)
+  const [zoomOrigin, setZoomOrigin] = useState('50% 50%')
   const [undoStack, setUndoStack] = useState<Snapshot[]>([])
   const [redoStack, setRedoStack] = useState<Snapshot[]>([])
   const [scanOpen, setScanOpen] = useState(false)
   const [scanPreview, setScanPreview] = useState<string | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
+  const activeTouchPointers = useRef(new Map<number, [number, number]>())
+  const pinchStart = useRef<{ distance: number; zoom: number } | null>(null)
+  const pinching = useRef(false)
   const dragging = useRef(false)
-  const drawMode = useRef<'line' | 'erase' | null>(null)
   const lastCell = useRef<[number, number] | null>(null)
+  const pendingSetupTap = useRef<[number, number] | null>(null)
+  const lastErasePoint = useRef<[number, number] | null>(null)
+  const gestureSnapshot = useRef<Snapshot | null>(null)
+  const gestureHasChange = useRef(false)
+  const gestureTouchedEdges = useRef(new Set<string>())
 
   useEffect(() => {
     const raw = localStorage.getItem(STORAGE_KEY)
@@ -50,7 +61,7 @@ export default function App() {
   }, [rows, cols, cells, h, v, mode, undoStack, redoStack])
 
   const snapshot = (): Snapshot => cloneSnapshot({ rows, cols, cells, h, v })
-  const pushHistory = () => { setUndoStack(p => [...p.slice(-49), snapshot()]); setRedoStack([]) }
+  const pushHistory = (previous: Snapshot = snapshot()) => { setUndoStack(p => [...p.slice(-49), previous]); setRedoStack([]) }
 
   const resizeGrid = (n: number) => {
     pushHistory()
@@ -112,9 +123,132 @@ export default function App() {
     return best && best.d < 7 ? { kind: best.kind, r: best.r, c: best.c } : null
   }
 
+  const pointInGrid = (clientX: number, clientY: number): [number, number] => {
+    const rect = svgRef.current!.getBoundingClientRect()
+    return [(clientX - rect.left) / rect.width * 100, (clientY - rect.top) / rect.height * 100]
+  }
+
+  const getPinchDistance = () => {
+    const [a, b] = Array.from(activeTouchPointers.current.values())
+    return a && b ? Math.hypot(b[0] - a[0], b[1] - a[1]) : 0
+  }
+
+  const getPinchOrigin = () => {
+    const [a, b] = Array.from(activeTouchPointers.current.values())
+    const rect = svgRef.current!.getBoundingClientRect()
+    const x = ((a[0] + b[0]) / 2 - rect.left) / rect.width * 100
+    const y = ((a[1] + b[1]) / 2 - rect.top) / rect.height * 100
+    return `${Math.max(0, Math.min(100, x))}% ${Math.max(0, Math.min(100, y))}%`
+  }
+
+  const onTouchPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType !== 'touch') return false
+    activeTouchPointers.current.set(e.pointerId, [e.clientX, e.clientY])
+    if (activeTouchPointers.current.size < 2) return false
+
+    e.preventDefault()
+    pinching.current = true
+    pendingSetupTap.current = null
+    dragging.current = false
+    lastCell.current = null
+    lastErasePoint.current = null
+    gestureSnapshot.current = null
+    gestureHasChange.current = false
+    gestureTouchedEdges.current.clear()
+    pinchStart.current = { distance: getPinchDistance(), zoom }
+    setZoomOrigin(getPinchOrigin())
+    return true
+  }
+
+  const onTouchPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType !== 'touch' || !activeTouchPointers.current.has(e.pointerId)) return false
+    activeTouchPointers.current.set(e.pointerId, [e.clientX, e.clientY])
+    if (!pinching.current || !pinchStart.current) return false
+
+    e.preventDefault()
+    const distance = getPinchDistance()
+    if (pinchStart.current.distance > 0) {
+      setZoom(Math.max(1, Math.min(3, pinchStart.current.zoom * distance / pinchStart.current.distance)))
+    }
+    return true
+  }
+
+  const onTouchPointerEnd = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.pointerType !== 'touch' || !activeTouchPointers.current.has(e.pointerId)) return false
+    activeTouchPointers.current.delete(e.pointerId)
+    if (pinching.current) {
+      pinching.current = false
+      pinchStart.current = null
+      dragging.current = false
+      lastCell.current = null
+      lastErasePoint.current = null
+      gestureSnapshot.current = null
+      gestureHasChange.current = false
+      gestureTouchedEdges.current.clear()
+      return true
+    }
+    return false
+  }
+
   const setEdge = (kind: 'h' | 'v', r: number, c: number, state: EdgeState) => {
     if (kind === 'h') setH(p => p.map((row, rr) => row.map((v, cc) => rr === r && cc === c ? state : v)))
     else setV(p => p.map((row, rr) => row.map((v, cc) => rr === r && cc === c ? state : v)))
+  }
+
+  const applyToolToEdge = (kind: 'h' | 'v', r: number, c: number, isDrag = false) => {
+    const key = `${kind}-${r}-${c}`
+    if (isDrag && gestureTouchedEdges.current.has(key)) return
+    const current = kind === 'h' ? h[r][c] : v[r][c]
+    const next = solveTool === 'erase' ? 'none' : 'line'
+    if (current === next) return
+
+    if (isDrag) {
+      if (!gestureHasChange.current && gestureSnapshot.current) {
+        pushHistory(gestureSnapshot.current)
+        gestureHasChange.current = true
+      }
+      gestureTouchedEdges.current.add(key)
+    } else {
+      pushHistory()
+    }
+    setEdge(kind, r, c, next)
+  }
+
+  const distanceToSegment = (point: [number, number], a: [number, number], b: [number, number]) => {
+    const [px, py] = point
+    const [ax, ay] = a
+    const [bx, by] = b
+    const dx = bx - ax, dy = by - ay
+    const lengthSquared = dx * dx + dy * dy
+    const t = lengthSquared === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSquared))
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+  }
+
+  const eraseNearPoint = (point: [number, number]) => {
+    const tolerance = Math.min(96 / cols, 96 / rows) * 0.32
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols - 1; c++) {
+      if (h[r][c] !== 'line') continue
+      const y = 2 + r * (96 / rows) + (96 / rows) / 2
+      const x1 = 2 + c * (96 / cols) + (96 / cols) / 2
+      const x2 = 2 + (c + 1) * (96 / cols) + (96 / cols) / 2
+      if (distanceToSegment(point, [x1, y], [x2, y]) <= tolerance) applyToolToEdge('h', r, c, true)
+    }
+    for (let r = 0; r < rows - 1; r++) for (let c = 0; c < cols; c++) {
+      if (v[r][c] !== 'line') continue
+      const x = 2 + c * (96 / cols) + (96 / cols) / 2
+      const y1 = 2 + r * (96 / rows) + (96 / rows) / 2
+      const y2 = 2 + (r + 1) * (96 / rows) + (96 / rows) / 2
+      if (distanceToSegment(point, [x, y1], [x, y2]) <= tolerance) applyToolToEdge('v', r, c, true)
+    }
+  }
+
+  const eraseAlongStroke = (from: [number, number], to: [number, number]) => {
+    const spacing = Math.min(96 / cols, 96 / rows) * 0.2
+    const steps = Math.max(1, Math.ceil(Math.hypot(to[0] - from[0], to[1] - from[1]) / spacing))
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps
+      eraseNearPoint([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t])
+    }
   }
 
   const connect = (a: [number, number], b: [number, number]) => {
@@ -123,45 +257,80 @@ export default function App() {
     const kind = dr === 0 ? 'h' : 'v'
     const r = dr === 0 ? a[0] : Math.min(a[0], b[0])
     const c = dr === 0 ? Math.min(a[1], b[1]) : a[1]
-    const current = kind === 'h' ? h[r][c] : v[r][c]
-    if (drawMode.current === null) drawMode.current = current === 'line' ? 'erase' : 'line'
-    const next = drawMode.current === 'erase' ? 'none' : 'line'
-    if (kind === 'h') setEdge('h', r, c, next)
-    else setV(p => p.map((row, rr) => row.map((value, cc) => rr === r && cc === c ? next : value)))
+    applyToolToEdge(kind, r, c, true)
   }
 
   const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     e.preventDefault()
     ;(e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId)
+    if (onTouchPointerDown(e)) return
     if (mode === 'setup') {
       const cell = pointToCell(e.clientX, e.clientY)
       if (cell) {
+        if (e.pointerType === 'touch') {
+          pendingSetupTap.current = cell
+          return
+        }
         pushHistory(); const [r, c] = cell
         setCells(p => p.map((row, rr) => row.map((v, cc) => rr === r && cc === c ? (v === 'empty' ? 'white' : v === 'white' ? 'black' : 'empty') : v)))
       }
       return
     }
+    if (solveTool === 'erase') {
+      dragging.current = true
+      gestureSnapshot.current = snapshot()
+      gestureHasChange.current = false
+      gestureTouchedEdges.current.clear()
+      lastErasePoint.current = pointInGrid(e.clientX, e.clientY)
+      eraseNearPoint(lastErasePoint.current)
+      return
+    }
     const cell = pointToCell(e.clientX, e.clientY)
     if (cell) {
-      pushHistory(); dragging.current = true
+      dragging.current = true
       lastCell.current = cell
-      drawMode.current = null
+      gestureSnapshot.current = snapshot()
+      gestureHasChange.current = false
+      gestureTouchedEdges.current.clear()
       return
     }
     const edge = edgeAtPoint(e.clientX, e.clientY)
     if (edge) {
-      pushHistory()
-      const current = edge.kind === 'h' ? h[edge.r][edge.c] : v[edge.r][edge.c]
-      setEdge(edge.kind, edge.r, edge.c, current === 'none' ? 'line' : current === 'line' ? 'cross' : 'none')
+      applyToolToEdge(edge.kind, edge.r, edge.c)
     }
   }
 
   const onPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (onTouchPointerMove(e)) return
     if (!dragging.current || mode !== 'solve') return
+    if (solveTool === 'erase') {
+      const point = pointInGrid(e.clientX, e.clientY)
+      if (lastErasePoint.current) eraseAlongStroke(lastErasePoint.current, point)
+      lastErasePoint.current = point
+      return
+    }
     const cell = pointToCell(e.clientX, e.clientY)
     if (!cell || (lastCell.current && cell[0] === lastCell.current[0] && cell[1] === lastCell.current[1])) return
     if (lastCell.current) connect(lastCell.current, cell)
     lastCell.current = cell
+  }
+
+  const finishPointerGesture = (e: React.PointerEvent<SVGSVGElement>, canceled = false) => {
+    const endedPinch = onTouchPointerEnd(e)
+    if (endedPinch) pendingSetupTap.current = null
+
+    if (!canceled && e.pointerType === 'touch' && pendingSetupTap.current && !pinching.current) {
+      const [r, c] = pendingSetupTap.current
+      pushHistory()
+      setCells(p => p.map((row, rr) => row.map((value, cc) => rr === r && cc === c ? (value === 'empty' ? 'white' : value === 'white' ? 'black' : 'empty') : value)))
+    }
+    pendingSetupTap.current = null
+    dragging.current = false
+    lastCell.current = null
+    lastErasePoint.current = null
+    gestureSnapshot.current = null
+    gestureHasChange.current = false
+    gestureTouchedEdges.current.clear()
   }
 
   const exportJson = () => {
@@ -199,6 +368,23 @@ export default function App() {
         </div>
       </div>
 
+      {mode === 'solve' && (
+        <div className="px-3 pb-2 grid grid-cols-2 gap-2" role="toolbar" aria-label="Solve tools">
+          <button
+            type="button"
+            aria-pressed={solveTool === 'draw'}
+            onClick={() => setSolveTool('draw')}
+            className={`h-11 rounded-xl border flex items-center justify-center gap-2 text-sm font-semibold transition ${solveTool === 'draw' ? 'bg-ink text-white border-ink shadow-sm' : 'bg-white border-[#d8ddd5] text-sage'}`}
+          ><Pencil size={17} /> Draw lines</button>
+          <button
+            type="button"
+            aria-pressed={solveTool === 'erase'}
+            onClick={() => setSolveTool('erase')}
+            className={`h-11 rounded-xl border flex items-center justify-center gap-2 text-sm font-semibold transition ${solveTool === 'erase' ? 'bg-ink text-white border-ink shadow-sm' : 'bg-white border-[#d8ddd5] text-sage'}`}
+          ><Eraser size={17} /> Erase lines</button>
+        </div>
+      )}
+
       {mode === 'setup' && (
         <div className="px-3 pb-2 flex gap-2 items-center">
           <label className="h-11 flex-1 rounded-xl bg-white border border-[#d8ddd5] px-3 flex items-center justify-between text-sm"><span>Grid size</span>
@@ -210,9 +396,9 @@ export default function App() {
         </div>
       )}
 
-      <section className="flex-1 min-h-0 px-3 pb-2 flex items-center justify-center">
-        <div className="w-full max-w-[min(78vh,calc(100vw-24px))] aspect-square rounded-[18px] bg-white shadow-[0_8px_30px_rgba(40,60,45,.08)] border border-[#dfe4dc] p-2">
-          <svg ref={svgRef} viewBox="0 0 100 100" className="block w-full h-full select-none" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={() => { dragging.current = false; lastCell.current = null }} onPointerCancel={() => { dragging.current = false; lastCell.current = null }}>
+      <section className="board-stage flex-1 min-h-0 px-3 pb-2 flex items-center justify-center">
+        <div className="board-frame aspect-square rounded-[18px] bg-white shadow-[0_8px_30px_rgba(40,60,45,.08)] border border-[#dfe4dc] p-2" style={{ transform: `scale(${zoom})`, transformOrigin: zoomOrigin }}>
+          <svg ref={svgRef} viewBox="0 0 100 100" className="block w-full h-full select-none" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={finishPointerGesture} onPointerCancel={e => finishPointerGesture(e, true)}>
             <rect x="2" y="2" width="96" height="96" fill="#fff" rx="1" />
             {gridLines()}
             {h.map((row, r) => row.map((s, c) => s !== 'none' && (() => { const y = 2 + r * rh + rh / 2; const x1 = 2 + c * cw + cw / 2; const x2 = 2 + (c + 1) * cw + cw / 2; const mx=(x1+x2)/2; return <g key={`h${r}-${c}`}>{s === 'line' && <line x1={x1} y1={y} x2={x2} y2={y} stroke="#15211b" strokeWidth="2.2" strokeLinecap="round" />}{s === 'cross' && <path d={`M${mx-cw*.12} ${y-rh*.12}l${cw*.24} ${rh*.24}m0-${rh*.24}l-${cw*.24} ${rh*.24}`} stroke="#9b514a" strokeWidth="1.2"/>}</g> })()))}
