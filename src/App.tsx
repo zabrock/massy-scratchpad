@@ -28,7 +28,7 @@ export default function App() {
   const [scanPreview, setScanPreview] = useState<string | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const dragging = useRef(false)
-  const drawMode = useRef<'line' | 'erase'>('line')
+  const drawMode = useRef<'line' | 'erase' | null>(null)
   const lastCell = useRef<[number, number] | null>(null)
 
   useEffect(() => {
@@ -120,8 +120,14 @@ export default function App() {
   const connect = (a: [number, number], b: [number, number]) => {
     const dr = b[0] - a[0], dc = b[1] - a[1]
     if (Math.abs(dr) + Math.abs(dc) !== 1) return
-    if (dr === 0) setEdge('h', a[0], Math.min(a[1], b[1]), drawMode.current === 'erase' ? 'none' : 'line')
-    else setV(p => p.map((row, rr) => row.map((v, cc) => rr === Math.min(a[0], b[0]) && cc === a[1] ? (drawMode.current === 'erase' ? 'none' : 'line') : v)))
+    const kind = dr === 0 ? 'h' : 'v'
+    const r = dr === 0 ? a[0] : Math.min(a[0], b[0])
+    const c = dr === 0 ? Math.min(a[1], b[1]) : a[1]
+    const current = kind === 'h' ? h[r][c] : v[r][c]
+    if (drawMode.current === null) drawMode.current = current === 'line' ? 'erase' : 'line'
+    const next = drawMode.current === 'erase' ? 'none' : 'line'
+    if (kind === 'h') setEdge('h', r, c, next)
+    else setV(p => p.map((row, rr) => row.map((value, cc) => rr === r && cc === c ? next : value)))
   }
 
   const onPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -139,9 +145,7 @@ export default function App() {
     if (cell) {
       pushHistory(); dragging.current = true
       lastCell.current = cell
-      const [r, c] = cell
-      const nr = [h[r]?.[c - 1], h[r]?.[c], v[r - 1]?.[c], v[r]?.[c]]
-      drawMode.current = nr.includes('line') ? 'erase' : 'line'
+      drawMode.current = null
       return
     }
     const edge = edgeAtPoint(e.clientX, e.clientY)
