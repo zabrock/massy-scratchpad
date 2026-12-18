@@ -5,6 +5,7 @@ type Pearl = 'empty' | 'white' | 'black'
 type EdgeState = 'none' | 'line' | 'cross'
 type Mode = 'setup' | 'solve'
 type SolveTool = 'draw' | 'erase'
+type TouchGestureMode = 'zoom' | 'pan' | 'both'
 
 type Snapshot = { rows: number; cols: number; cells: Pearl[][]; h: EdgeState[][]; v: EdgeState[][] }
 
@@ -25,14 +26,15 @@ export default function App() {
   const [mode, setMode] = useState<Mode>('setup')
   const [solveTool, setSolveTool] = useState<SolveTool>('draw')
   const [zoom, setZoom] = useState(1)
-  const [zoomOrigin, setZoomOrigin] = useState('50% 50%')
+  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const [touchGestureMode, setTouchGestureMode] = useState<TouchGestureMode>('both')
   const [undoStack, setUndoStack] = useState<Snapshot[]>([])
   const [redoStack, setRedoStack] = useState<Snapshot[]>([])
   const [scanOpen, setScanOpen] = useState(false)
   const [scanPreview, setScanPreview] = useState<string | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const activeTouchPointers = useRef(new Map<number, [number, number]>())
-  const pinchStart = useRef<{ distance: number; zoom: number } | null>(null)
+  const touchGestureStart = useRef<{ distance: number; zoom: number; midpoint: [number, number]; pan: { x: number; y: number } } | null>(null)
   const pinching = useRef(false)
   const dragging = useRef(false)
   const lastCell = useRef<[number, number] | null>(null)
@@ -133,12 +135,22 @@ export default function App() {
     return a && b ? Math.hypot(b[0] - a[0], b[1] - a[1]) : 0
   }
 
-  const getPinchOrigin = () => {
+  const getTouchMidpoint = (): [number, number] => {
     const [a, b] = Array.from(activeTouchPointers.current.values())
-    const rect = svgRef.current!.getBoundingClientRect()
-    const x = ((a[0] + b[0]) / 2 - rect.left) / rect.width * 100
-    const y = ((a[1] + b[1]) / 2 - rect.top) / rect.height * 100
-    return `${Math.max(0, Math.min(100, x))}% ${Math.max(0, Math.min(100, y))}%`
+    return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+  }
+
+  const clampPan = (candidate: { x: number; y: number }, scale: number) => {
+    const stage = svgRef.current?.closest('.board-stage')
+    const frame = svgRef.current?.parentElement
+    if (!stage || !frame) return candidate
+    const stageRect = stage.getBoundingClientRect()
+    const maxX = Math.max(0, (frame.offsetWidth * scale - stageRect.width) / 2)
+    const maxY = Math.max(0, (frame.offsetHeight * scale - stageRect.height) / 2)
+    return {
+      x: Math.max(-maxX, Math.min(maxX, candidate.x)),
+      y: Math.max(-maxY, Math.min(maxY, candidate.y)),
+    }
   }
 
   const onTouchPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -155,21 +167,28 @@ export default function App() {
     gestureSnapshot.current = null
     gestureHasChange.current = false
     gestureTouchedEdges.current.clear()
-    pinchStart.current = { distance: getPinchDistance(), zoom }
-    setZoomOrigin(getPinchOrigin())
+    const midpoint = getTouchMidpoint()
+    touchGestureStart.current = { distance: getPinchDistance(), zoom, midpoint, pan: { ...pan } }
     return true
   }
 
   const onTouchPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.pointerType !== 'touch' || !activeTouchPointers.current.has(e.pointerId)) return false
     activeTouchPointers.current.set(e.pointerId, [e.clientX, e.clientY])
-    if (!pinching.current || !pinchStart.current) return false
+    if (!pinching.current || !touchGestureStart.current) return false
 
     e.preventDefault()
     const distance = getPinchDistance()
-    if (pinchStart.current.distance > 0) {
-      setZoom(Math.max(1, Math.min(3, pinchStart.current.zoom * distance / pinchStart.current.distance)))
-    }
+    const gesture = touchGestureStart.current
+    const midpoint = getTouchMidpoint()
+    const nextZoom = touchGestureMode === 'pan' || gesture.distance <= 0
+      ? gesture.zoom
+      : Math.max(1, Math.min(3, gesture.zoom * distance / gesture.distance))
+    const nextPan = touchGestureMode === 'zoom'
+      ? gesture.pan
+      : clampPan({ x: gesture.pan.x + midpoint[0] - gesture.midpoint[0], y: gesture.pan.y + midpoint[1] - gesture.midpoint[1] }, nextZoom)
+    setZoom(nextZoom)
+    setPan(nextPan)
     return true
   }
 
@@ -178,7 +197,7 @@ export default function App() {
     activeTouchPointers.current.delete(e.pointerId)
     if (pinching.current) {
       pinching.current = false
-      pinchStart.current = null
+      touchGestureStart.current = null
       dragging.current = false
       lastCell.current = null
       lastErasePoint.current = null
@@ -368,6 +387,22 @@ export default function App() {
         </div>
       </div>
 
+      <div className="px-3 pb-2 grid grid-cols-3 gap-1.5" role="toolbar" aria-label="Two-finger gesture mode">
+        {([
+          ['zoom', 'Zoom'],
+          ['pan', 'Pan'],
+          ['both', 'Zoom + Pan'],
+        ] as const).map(([gestureMode, label]) => (
+          <button
+            key={gestureMode}
+            type="button"
+            aria-pressed={touchGestureMode === gestureMode}
+            onClick={() => setTouchGestureMode(gestureMode)}
+            className={`h-11 rounded-xl border text-xs font-semibold transition ${touchGestureMode === gestureMode ? 'bg-[#dfe8de] border-[#9aab9a] text-ink' : 'bg-white border-[#d8ddd5] text-sage'}`}
+          >{label}</button>
+        ))}
+      </div>
+
       {mode === 'solve' && (
         <div className="px-3 pb-2 grid grid-cols-2 gap-2" role="toolbar" aria-label="Solve tools">
           <button
@@ -397,7 +432,7 @@ export default function App() {
       )}
 
       <section className="board-stage flex-1 min-h-0 px-3 pb-2 flex items-center justify-center">
-        <div className="board-frame aspect-square rounded-[18px] bg-white shadow-[0_8px_30px_rgba(40,60,45,.08)] border border-[#dfe4dc] p-2" style={{ transform: `scale(${zoom})`, transformOrigin: zoomOrigin }}>
+        <div className="board-frame aspect-square rounded-[18px] bg-white shadow-[0_8px_30px_rgba(40,60,45,.08)] border border-[#dfe4dc] p-2" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transformOrigin: 'center' }}>
           <svg ref={svgRef} viewBox="0 0 100 100" className="block w-full h-full select-none" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={finishPointerGesture} onPointerCancel={e => finishPointerGesture(e, true)}>
             <rect x="2" y="2" width="96" height="96" fill="#fff" rx="1" />
             {gridLines()}
